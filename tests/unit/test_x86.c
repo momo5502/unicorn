@@ -1738,6 +1738,35 @@ static void test_x86_segmentation(void)
     OK(uc_close(uc));
 }
 
+static void test_x86_64_cs_rpl_sets_cpl(void)
+{
+    uc_engine *uc;
+    // mov ax, ss; mov ss, ax
+    const char code[] = "\x66\x8c\xd0\x8e\xd0";
+    const uint64_t gdt_base = 0x10000;
+    const uint64_t user_data_descriptor = 0x00cff3000000ffff;
+    const uint64_t user_code_descriptor = 0x00affb000000ffff;
+    uc_x86_mmr gdtr = {0, gdt_base, 0x7f, 0};
+    uint16_t cs = 0x33;
+    uint16_t ss = 0x2b;
+
+    uc_common_setup(&uc, UC_ARCH_X86, UC_MODE_64, code, sizeof(code) - 1);
+    OK(uc_mem_map(uc, gdt_base, 0x1000, UC_PROT_READ | UC_PROT_WRITE));
+    OK(uc_mem_write(uc, gdt_base + 5 * 8, &user_data_descriptor,
+                    sizeof(user_data_descriptor)));
+    OK(uc_mem_write(uc, gdt_base + 6 * 8, &user_code_descriptor,
+                    sizeof(user_code_descriptor)));
+    OK(uc_reg_write(uc, UC_X86_REG_GDTR, &gdtr));
+    OK(uc_reg_write(uc, UC_X86_REG_CS, &cs));
+    OK(uc_reg_write(uc, UC_X86_REG_SS, &ss));
+
+    OK(uc_emu_start(uc, code_start, code_start + sizeof(code) - 1, 0, 0));
+
+    OK(uc_reg_read(uc, UC_X86_REG_SS, &ss));
+    TEST_CHECK(ss == 0x2b);
+    OK(uc_close(uc));
+}
+
 static void test_x86_0xff_lcall_callback(uc_engine *uc, uint64_t address,
                                          uint32_t size, void *user_data)
 {
@@ -2252,6 +2281,7 @@ TEST_LIST = {
     {"test_x86_read_virtual", test_x86_read_virtual},
     {"test_x86_vtlb", test_x86_vtlb},
     {"test_x86_segmentation", test_x86_segmentation},
+    {"test_x86_64_cs_rpl_sets_cpl", test_x86_64_cs_rpl_sets_cpl},
     {"test_x86_0xff_lcall", test_x86_0xff_lcall},
     {"test_x86_64_not_overwriting_tmp0_for_pc_update",
      test_x86_64_not_overwriting_tmp0_for_pc_update},

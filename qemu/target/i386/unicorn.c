@@ -1712,6 +1712,10 @@ uc_err reg_write(void *_env, int mode, unsigned int regid, const void *value,
         case UC_X86_REG_CS:
             CHECK_REG_TYPE(uint16_t);
             env->segs[R_CS].selector = *(uint16_t *)value;
+            /* No descriptor is loaded here, so nothing else sets the CPL,
+               which is the RPL of CS. */
+            env->hflags = (env->hflags & ~HF_CPL_MASK) |
+                          (*(uint16_t *)value & HF_CPL_MASK);
             break;
         case UC_X86_REG_DS:
             CHECK_REG_TYPE(uint16_t);
