@@ -1716,6 +1716,7 @@ uc_err reg_write(void *_env, int mode, unsigned int regid, const void *value,
                which is the RPL of CS. */
             env->hflags = (env->hflags & ~HF_CPL_MASK) |
                           (*(uint16_t *)value & HF_CPL_MASK);
+            cpu_sync_bndcs_hflags(env);
             break;
         case UC_X86_REG_DS:
             CHECK_REG_TYPE(uint16_t);
