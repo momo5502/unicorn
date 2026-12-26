@@ -280,6 +280,198 @@ static void test_x86_inc_dec_pxor(void)
     OK(uc_close(uc));
 }
 
+static const struct {
+    const char *code;
+    bool aligned;
+    bool store;
+} sse_moves[] = {
+    {"\x0f\x28\x01", true, false},      {"\x66\x0f\x28\x01", true, false},
+    {"\x66\x0f\x6f\x01", true, false},  {"\x0f\x10\x01", false, false},
+    {"\x66\x0f\x10\x01", false, false}, {"\xf3\x0f\x6f\x01", false, false},
+    {"\x0f\x29\x01", true, true},       {"\x66\x0f\x29\x01", true, true},
+    {"\x66\x0f\x7f\x01", true, true},   {"\x0f\x11\x01", false, true},
+    {"\x66\x0f\x11\x01", false, true},  {"\xf3\x0f\x7f\x01", false, true},
+};
+
+static void test_x86_sse_alignment_interrupt(uc_engine *uc, uint32_t intno,
+                                             void *user_data)
+{
+    *(uint32_t *)user_data = intno;
+    OK(uc_emu_stop(uc));
+}
+
+static void test_x86_sse_move_alignment(void)
+{
+    const uc_mode modes[] = {UC_MODE_32, UC_MODE_64};
+    const unsigned offsets[] = {0, 1, 2, 4, 8, 15};
+    const uint8_t initial_xmm[16] = {
+        0xf0, 0xe1, 0xd2, 0xc3, 0xb4, 0xa5, 0x96, 0x87,
+        0x78, 0x69, 0x5a, 0x4b, 0x3c, 0x2d, 0x1e, 0x0f,
+    };
+
+    for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) {
+        for (size_t i = 0; i < sizeof(sse_moves) / sizeof(sse_moves[0]); i++) {
+            size_t insn_size = strlen(sse_moves[i].code);
+            char code[10] = "\x83\xc0\x01";
+
+            memcpy(code + 3, sse_moves[i].code, insn_size);
+            memcpy(code + 3 + insn_size, "\x83\xd0\x00", 3);
+            for (size_t j = 0; j < sizeof(offsets) / sizeof(offsets[0]); j++) {
+                uc_engine *uc;
+                uc_hook hook;
+                uint32_t interrupt = 0, eax = UINT32_MAX, eflags = 0;
+                uint32_t ecx = (uint32_t)code_start + 0x1000 + offsets[j];
+                uint8_t memory[32], expected_memory[32], actual_memory[32];
+                uint8_t expected_xmm[16], actual_xmm[16];
+                bool fault = sse_moves[i].aligned && offsets[j] != 0;
+                uint64_t pc = 0;
+
+                TEST_CASE_("mode=%u, opcode=%zu, offset=%u", (unsigned)modes[m],
+                           i, offsets[j]);
+                for (size_t k = 0; k < sizeof(memory); k++) {
+                    memory[k] = (uint8_t)k;
+                }
+                memcpy(expected_memory, memory, sizeof(memory));
+                memcpy(expected_xmm, initial_xmm, sizeof(initial_xmm));
+                if (!fault) {
+                    if (sse_moves[i].store) {
+                        memcpy(expected_memory + offsets[j], initial_xmm,
+                               sizeof(initial_xmm));
+                    } else {
+                        memcpy(expected_xmm, memory + offsets[j],
+                               sizeof(expected_xmm));
+                    }
+                }
+
+                uc_common_setup(&uc, UC_ARCH_X86, modes[m], code,
+                                insn_size + 6);
+                OK(uc_mem_write(uc, code_start + 0x1000, memory,
+                                sizeof(memory)));
+                OK(uc_reg_write(uc, UC_X86_REG_ECX, &ecx));
+                OK(uc_reg_write(uc, UC_X86_REG_EAX, &eax));
+                OK(uc_reg_write(uc, UC_X86_REG_XMM0, initial_xmm));
+                OK(uc_hook_add(uc, &hook, UC_HOOK_INTR,
+                               test_x86_sse_alignment_interrupt, &interrupt, 1,
+                               0));
+                OK(uc_emu_start(uc, code_start, code_start + insn_size + 6, 0,
+                                0));
+                if (modes[m] == UC_MODE_64) {
+                    OK(uc_reg_read(uc, UC_X86_REG_RIP, &pc));
+                } else {
+                    uint32_t eip = 0;
+                    OK(uc_reg_read(uc, UC_X86_REG_EIP, &eip));
+                    pc = eip;
+                }
+                OK(uc_reg_read(uc, UC_X86_REG_EAX, &eax));
+                OK(uc_reg_read(uc, UC_X86_REG_EFLAGS, &eflags));
+                OK(uc_reg_read(uc, UC_X86_REG_XMM0, actual_xmm));
+                OK(uc_mem_read(uc, code_start + 0x1000, actual_memory,
+                               sizeof(actual_memory)));
+                TEST_CHECK(interrupt == (fault ? 13 : 0));
+                TEST_CHECK(pc == code_start + (fault ? 3 : insn_size + 6));
+                TEST_CHECK(eax == (fault ? 0 : 1));
+                TEST_CHECK((eflags & 0x41) == (fault ? 0x41 : 0));
+                TEST_CHECK(
+                    memcmp(actual_xmm, expected_xmm, sizeof(actual_xmm)) == 0);
+                TEST_CHECK(memcmp(actual_memory, expected_memory,
+                                  sizeof(actual_memory)) == 0);
+                OK(uc_close(uc));
+            }
+        }
+    }
+}
+
+static void test_x86_sse_move_register(void)
+{
+    const uc_mode modes[] = {UC_MODE_32, UC_MODE_64};
+    const uint64_t initial_xmm0[2] = {0x0123456789abcdef, 0xfedcba9876543210};
+    const uint64_t initial_xmm1[2] = {0x8877665544332211, 0x0011223344556677};
+
+    for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) {
+        for (size_t i = 0; i < sizeof(sse_moves) / sizeof(sse_moves[0]); i++) {
+            uc_engine *uc;
+            size_t insn_size = strlen(sse_moves[i].code);
+            char code[10] = "\x83\xc0\x01";
+            uint32_t eax = UINT32_MAX, ecx = 1;
+            uint64_t xmm0[2], xmm1[2];
+            const uint64_t *expected =
+                sse_moves[i].store ? initial_xmm0 : initial_xmm1;
+
+            TEST_CASE_("mode=%u, opcode=%zu", (unsigned)modes[m], i);
+            memcpy(code + 3, sse_moves[i].code, insn_size);
+            code[3 + insn_size - 1] = (char)0xc1;
+            memcpy(code + 3 + insn_size, "\x83\xd0\x00", 3);
+            uc_common_setup(&uc, UC_ARCH_X86, modes[m], code, insn_size + 6);
+            OK(uc_reg_write(uc, UC_X86_REG_EAX, &eax));
+            OK(uc_reg_write(uc, UC_X86_REG_ECX, &ecx));
+            OK(uc_reg_write(uc, UC_X86_REG_XMM0, initial_xmm0));
+            OK(uc_reg_write(uc, UC_X86_REG_XMM1, initial_xmm1));
+            OK(uc_emu_start(uc, code_start, code_start + insn_size + 6, 0, 0));
+            OK(uc_reg_read(uc, UC_X86_REG_EAX, &eax));
+            OK(uc_reg_read(uc, UC_X86_REG_XMM0, xmm0));
+            OK(uc_reg_read(uc, UC_X86_REG_XMM1, xmm1));
+            TEST_CHECK(eax == 1);
+            TEST_CHECK(memcmp(xmm0, expected, sizeof(xmm0)) == 0);
+            TEST_CHECK(memcmp(xmm1, expected, sizeof(xmm1)) == 0);
+            OK(uc_close(uc));
+        }
+    }
+}
+
+struct sse_alignment_faults {
+    uint32_t interrupts[2];
+    size_t count;
+    int ip_register;
+};
+
+static void test_x86_sse_repeated_alignment_interrupt(uc_engine *uc,
+                                                      uint32_t intno,
+                                                      void *user_data)
+{
+    struct sse_alignment_faults *faults = user_data;
+    uint64_t pc = 0;
+
+    if (faults->count >= 2) {
+        TEST_CHECK(false);
+        OK(uc_emu_stop(uc));
+        return;
+    }
+    faults->interrupts[faults->count++] = intno;
+    OK(uc_reg_read(uc, faults->ip_register, &pc));
+    pc += 4;
+    OK(uc_reg_write(uc, faults->ip_register, &pc));
+}
+
+static void test_x86_sse_repeated_alignment_faults(void)
+{
+    const uc_mode modes[] = {UC_MODE_32, UC_MODE_64};
+    const char code[] = "\x31\xc0\x66\x0f\x7f\x01\x66\x0f\x7f\x01\xff\xc0";
+
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); ++i) {
+        uc_engine *uc;
+        uc_hook hook;
+        uint32_t address = (uint32_t)code_start + 0x1001, eax = 0;
+        struct sse_alignment_faults faults = {
+            {0, 0},
+            0,
+            modes[i] == UC_MODE_64 ? UC_X86_REG_RIP : UC_X86_REG_EIP};
+
+        TEST_CASE_("mode=%u", (unsigned)modes[i]);
+        uc_common_setup(&uc, UC_ARCH_X86, modes[i], code, sizeof(code) - 1);
+        OK(uc_reg_write(uc, UC_X86_REG_ECX, &address));
+        OK(uc_hook_add(uc, &hook, UC_HOOK_INTR,
+                       test_x86_sse_repeated_alignment_interrupt, &faults, 1,
+                       0));
+        OK(uc_emu_start(uc, code_start, code_start + sizeof(code) - 1, 0, 0));
+        TEST_CHECK(faults.count == 2);
+        TEST_CHECK(faults.interrupts[0] == 13);
+        TEST_CHECK(faults.interrupts[1] == 13);
+        OK(uc_reg_read(uc, UC_X86_REG_EAX, &eax));
+        TEST_CHECK(eax == 1);
+        OK(uc_close(uc));
+    }
+}
+
 static void test_x86_relative_jump(void)
 {
     uc_engine *uc;
@@ -2235,6 +2427,9 @@ TEST_LIST = {
     {"test_x86_out", test_x86_out},
     {"test_x86_mem_hook_all", test_x86_mem_hook_all},
     {"test_x86_inc_dec_pxor", test_x86_inc_dec_pxor},
+    {"test_x86_sse_move_alignment", test_x86_sse_move_alignment},
+    {"test_x86_sse_move_register", test_x86_sse_move_register},
+    {"test_x86_sse_repeated_alignment_faults", test_x86_sse_repeated_alignment_faults},
     {"test_x86_relative_jump", test_x86_relative_jump},
     {"test_x86_loop", test_x86_loop},
     {"test_x86_invalid_mem_read", test_x86_invalid_mem_read},
