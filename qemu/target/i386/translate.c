@@ -2921,6 +2921,24 @@ static inline void gen_stq_env_A0(DisasContext *s, int offset)
     tcg_gen_qemu_st_i64(tcg_ctx, s->tmp1_i64, s->A0, s->mem_index, MO_LEQ);
 }
 
+static void gen_check_sse_alignment(DisasContext *s)
+{
+    TCGContext *tcg_ctx = s->uc->tcg_ctx;
+    TCGLabel *aligned = gen_new_label(tcg_ctx);
+    TCGv a0 = tcg_temp_local_new(tcg_ctx);
+
+    gen_update_cc_op(s);
+    tcg_gen_mov_tl(tcg_ctx, a0, s->A0);
+    tcg_gen_andi_tl(tcg_ctx, s->tmp0, s->A0, 15);
+    tcg_gen_brcondi_tl(tcg_ctx, TCG_COND_EQ, s->tmp0, 0, aligned);
+    gen_jmp_im(s, s->pc_start - s->cs_base);
+    gen_helper_raise_exception(tcg_ctx, tcg_ctx->cpu_env,
+                               tcg_const_i32(tcg_ctx, EXCP0D_GPF));
+    gen_set_label(tcg_ctx, aligned);
+    tcg_gen_mov_tl(tcg_ctx, s->A0, a0);
+    tcg_temp_free(tcg_ctx, a0);
+}
+
 static inline void gen_ldo_env_A0(DisasContext *s, int offset)
 {
     TCGContext *tcg_ctx = s->uc->tcg_ctx;
@@ -3480,6 +3498,9 @@ static void gen_sse(CPUX86State *env, DisasContext *s, int b,
         case 0x26f: /* movdqu xmm, ea */
             if (mod != 3) {
                 gen_lea_modrm(env, s, modrm);
+                if (b == 0x028 || b == 0x128 || b == 0x16f) {
+                    gen_check_sse_alignment(s);
+                }
                 gen_ldo_env_A0(s, offsetof(CPUX86State, xmm_regs[reg]));
             } else {
                 rm = (modrm & 7) | REX_B(s);
@@ -3672,6 +3693,9 @@ static void gen_sse(CPUX86State *env, DisasContext *s, int b,
         case 0x27f: /* movdqu ea, xmm */
             if (mod != 3) {
                 gen_lea_modrm(env, s, modrm);
+                if (b == 0x029 || b == 0x129 || b == 0x17f) {
+                    gen_check_sse_alignment(s);
+                }
                 gen_sto_env_A0(s, offsetof(CPUX86State, xmm_regs[reg]));
             } else {
                 rm = (modrm & 7) | REX_B(s);

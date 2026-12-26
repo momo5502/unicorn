@@ -423,6 +423,12 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *ret)
             return true;
         }
 
+#if defined(TARGET_I386)
+        /* An interrupt callback replaces delivery, including clearing exception
+         * nesting. */
+        ((CPUArchState *)cpu->env_ptr)->old_exception = -1;
+#endif
+
         cpu->exception_index = -1;
     }
 
