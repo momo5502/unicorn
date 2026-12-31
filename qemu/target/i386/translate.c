@@ -3341,12 +3341,12 @@ static void gen_sse(CPUX86State *env, DisasContext *s, int b,
     MemOp ot;
 
     b &= 0xff;
-    if (s->prefix & PREFIX_DATA)
-        b1 = 1;
-    else if (s->prefix & PREFIX_REPZ)
+    if (s->prefix & PREFIX_REPZ)
         b1 = 2;
     else if (s->prefix & PREFIX_REPNZ)
         b1 = 3;
+    else if (s->prefix & PREFIX_DATA)
+        b1 = 1;
     else
         b1 = 0;
     sse_fn_epp = sse_op_table1[b][b1];

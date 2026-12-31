@@ -285,12 +285,22 @@ static const struct {
     bool aligned;
     bool store;
 } sse_moves[] = {
-    {"\x0f\x28\x01", true, false},      {"\x66\x0f\x28\x01", true, false},
-    {"\x66\x0f\x6f\x01", true, false},  {"\x0f\x10\x01", false, false},
-    {"\x66\x0f\x10\x01", false, false}, {"\xf3\x0f\x6f\x01", false, false},
-    {"\x0f\x29\x01", true, true},       {"\x66\x0f\x29\x01", true, true},
-    {"\x66\x0f\x7f\x01", true, true},   {"\x0f\x11\x01", false, true},
-    {"\x66\x0f\x11\x01", false, true},  {"\xf3\x0f\x7f\x01", false, true},
+    {"\x0f\x28\x01", true, false},
+    {"\x66\x0f\x28\x01", true, false},
+    {"\x66\x0f\x6f\x01", true, false},
+    {"\x0f\x10\x01", false, false},
+    {"\x66\x0f\x10\x01", false, false},
+    {"\xf3\x0f\x6f\x01", false, false},
+    {"\x0f\x29\x01", true, true},
+    {"\x66\x0f\x29\x01", true, true},
+    {"\x66\x0f\x7f\x01", true, true},
+    {"\x0f\x11\x01", false, true},
+    {"\x66\x0f\x11\x01", false, true},
+    {"\xf3\x0f\x7f\x01", false, true},
+    {"\xf3\x66\x0f\x6f\x01", false, false},
+    {"\x66\xf3\x0f\x6f\x01", false, false},
+    {"\xf3\x66\x0f\x7f\x01", false, true},
+    {"\x66\xf3\x0f\x7f\x01", false, true},
 };
 
 static void test_x86_sse_alignment_interrupt(uc_engine *uc, uint32_t intno,
@@ -312,7 +322,7 @@ static void test_x86_sse_move_alignment(void)
     for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) {
         for (size_t i = 0; i < sizeof(sse_moves) / sizeof(sse_moves[0]); i++) {
             size_t insn_size = strlen(sse_moves[i].code);
-            char code[10] = "\x83\xc0\x01";
+            char code[11] = "\x83\xc0\x01";
 
             memcpy(code + 3, sse_moves[i].code, insn_size);
             memcpy(code + 3 + insn_size, "\x83\xd0\x00", 3);
@@ -391,7 +401,7 @@ static void test_x86_sse_move_register(void)
         for (size_t i = 0; i < sizeof(sse_moves) / sizeof(sse_moves[0]); i++) {
             uc_engine *uc;
             size_t insn_size = strlen(sse_moves[i].code);
-            char code[10] = "\x83\xc0\x01";
+            char code[11] = "\x83\xc0\x01";
             uint32_t eax = UINT32_MAX, ecx = 1;
             uint64_t xmm0[2], xmm1[2];
             const uint64_t *expected =
@@ -413,6 +423,31 @@ static void test_x86_sse_move_register(void)
             TEST_CHECK(eax == 1);
             TEST_CHECK(memcmp(xmm0, expected, sizeof(xmm0)) == 0);
             TEST_CHECK(memcmp(xmm1, expected, sizeof(xmm1)) == 0);
+            OK(uc_close(uc));
+        }
+    }
+}
+
+static void test_x86_sse_invalid_mixed_prefixes(void)
+{
+    const uc_mode modes[] = {UC_MODE_32, UC_MODE_64};
+    const char *instructions[] = {
+        "\xf3\x66\x0f\x28\x01",
+        "\xf2\x66\x0f\x28\x01",
+        "\xf2\x66\x0f\x6f\x01",
+    };
+
+    for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); ++m) {
+        for (size_t i = 0; i < sizeof(instructions) / sizeof(instructions[0]);
+             ++i) {
+            uc_engine *uc;
+            size_t length = strlen(instructions[i]);
+            TEST_CASE_("mode=%u, opcode=%zu", (unsigned)modes[m], i);
+            uc_common_setup(&uc, UC_ARCH_X86, modes[m], instructions[i],
+                            length);
+            uc_assert_err(
+                UC_ERR_INSN_INVALID,
+                uc_emu_start(uc, code_start, code_start + length, 0, 0));
             OK(uc_close(uc));
         }
     }
@@ -2429,7 +2464,10 @@ TEST_LIST = {
     {"test_x86_inc_dec_pxor", test_x86_inc_dec_pxor},
     {"test_x86_sse_move_alignment", test_x86_sse_move_alignment},
     {"test_x86_sse_move_register", test_x86_sse_move_register},
-    {"test_x86_sse_repeated_alignment_faults", test_x86_sse_repeated_alignment_faults},
+    {"test_x86_sse_repeated_alignment_faults",
+     test_x86_sse_repeated_alignment_faults},
+    {"test_x86_sse_invalid_mixed_prefixes",
+     test_x86_sse_invalid_mixed_prefixes},
     {"test_x86_relative_jump", test_x86_relative_jump},
     {"test_x86_loop", test_x86_loop},
     {"test_x86_invalid_mem_read", test_x86_invalid_mem_read},
